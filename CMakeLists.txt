@@ -5,10 +5,16 @@ macro(vendored_lua)
   if(NOT DEFINED USE_VENDORED_LUA)
     set(USE_VENDORED_LUA true)
 
+    # dusty-bytes: forward CMAKE_TOOLCHAIN_FILE so cross-compiles (e.g. Emscripten)
+    # build the vendored lua/toluapp .a archives with the right toolchain.
+    # Without this, the inner ExternalProject cmake invocation falls back to the
+    # host compiler and produces host-arch archives that wasm-ld can't link.
     ExternalProject_Add(lua
       SOURCE_DIR ${CMAKE_CURRENT_MACRO_LIST_DIR}/lua-5.1.5/
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/lua/"
-      CMAKE_CACHE_ARGS -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
+      CMAKE_CACHE_ARGS
+        -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
+        "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}"
       INSTALL_COMMAND ""
     )
 
