@@ -9,12 +9,17 @@ macro(vendored_lua)
     # build the vendored lua/toluapp .a archives with the right toolchain.
     # Without this, the inner ExternalProject cmake invocation falls back to the
     # host compiler and produces host-arch archives that wasm-ld can't link.
+    # Build serially: lua-5.1.5/{src,toluapp-simple}/CMakeLists.txt declares
+    # multiple targets that share an OUTPUT_NAME (lua51_static + lua51 share
+    # liblua51.a; toluapp51 + toluapp51_shared share libtoluapp51.a) — parallel
+    # builds race on those archives and fail under llvm-ranlib.
     ExternalProject_Add(lua
       SOURCE_DIR ${CMAKE_CURRENT_MACRO_LIST_DIR}/lua-5.1.5/
       PREFIX "${CMAKE_CURRENT_BINARY_DIR}/lua/"
       CMAKE_CACHE_ARGS
         -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
         "-DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}"
+      BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> -j1
       INSTALL_COMMAND ""
     )
 
