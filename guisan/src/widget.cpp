@@ -6,11 +6,11 @@
  * /______/ //______/ //_/ //_____/\ /_/ //_/ //_/ //_/ //_/ /|_/ /
  * \______\/ \______\/ \_\/ \_____\/ \_\/ \_\/ \_\/ \_\/ \_\/ \_\/
  *
- * Copyright (c) 2004, 2005, 2006, 2007 Olof Naessén and Per Larsson
+ * Copyright (c) 2004, 2005, 2006, 2007 Olof Naessï¿½n and Per Larsson
  *
  *                                                         Js_./
  * Per Larsson a.k.a finalman                          _RqZ{a<^_aa
- * Olof Naessén a.k.a jansem/yakslem                _asww7!uY`>  )\a//
+ * Olof Naessï¿½n a.k.a jansem/yakslem                _asww7!uY`>  )\a//
  *                                                 _Qhm`] _f "'c  1!5m
  * Visit: http://guichan.darkbits.org             )Qk<P ` _: :+' .'  "{[
  *                                               .)j(] .d_/ '-(  P .   S
@@ -740,11 +740,18 @@ namespace gcn
 
     void Widget::distributeActionEvent()
     {
+        // dusty-bytes: snapshot the listener list before iterating. action()
+        // calls into Lua (via LuaActionListener::action) which can open / close
+        // sub-menus, register / remove listeners, even free the surrounding
+        // widget tree. Iterating mActionListeners directly was triggering a
+        // wasm heap OOB after extended menu use â€” the iterator walks into
+        // freed std::list nodes when re-entry mutates the list.
         const ActionEvent actionEvent(this, mActionEventId);
+        const std::list<ActionListener*> listeners = mActionListeners;
 
-        for (ActionListener* actionListener : mActionListeners)
+        for (ActionListener* actionListener : listeners)
         {
-            actionListener->action(actionEvent);
+            if (actionListener) actionListener->action(actionEvent);
         }
     }
 
