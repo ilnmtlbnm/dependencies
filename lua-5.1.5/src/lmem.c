@@ -72,7 +72,11 @@ void *luaM_toobig (lua_State *L) {
 
 /*
 ** generic allocation routine.
+** dusty-bytes: noinline+used so ASYNCIFY_REMOVE can target by name. See lstring.c comment.
 */
+#ifdef __EMSCRIPTEN__
+__attribute__((noinline,used))
+#endif
 void *luaM_realloc_ (lua_State *L, void *block, size_t osize, size_t nsize) {
   global_State *g = G(L);
   lua_assert((osize == 0) == (block == NULL));

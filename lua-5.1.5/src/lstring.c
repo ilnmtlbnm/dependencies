@@ -19,6 +19,13 @@
 
 
 
+/* dusty-bytes: noinline+used so ASYNCIFY_REMOVE can target these by name.
+** When called as new (non-saved) calls during ASYNCIFY rewind, instrumented functions
+** incorrectly try to restore state from the async stack (global$3), causing OOB traps.
+** These are pure allocation functions that cannot yield, so ASYNCIFY_REMOVE is safe. */
+#ifdef __EMSCRIPTEN__
+__attribute__((noinline,used))
+#endif
 void luaS_resize (lua_State *L, int newsize) {
   GCObject **newhash;
   stringtable *tb;
@@ -47,7 +54,11 @@ void luaS_resize (lua_State *L, int newsize) {
 }
 
 
-static TString *newlstr (lua_State *L, const char *str, size_t l,
+/* dusty-bytes: remove static so ASYNCIFY_REMOVE can target by name. */
+#ifdef __EMSCRIPTEN__
+__attribute__((noinline,used))
+#endif
+TString *newlstr (lua_State *L, const char *str, size_t l,
                                        unsigned int h) {
   TString *ts;
   stringtable *tb;
@@ -72,6 +83,9 @@ static TString *newlstr (lua_State *L, const char *str, size_t l,
 }
 
 
+#ifdef __EMSCRIPTEN__
+__attribute__((noinline,used))
+#endif
 TString *luaS_newlstr (lua_State *L, const char *str, size_t l) {
   GCObject *o;
   unsigned int h = cast(unsigned int, l);  /* seed */
