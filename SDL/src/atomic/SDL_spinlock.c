@@ -167,8 +167,20 @@ SDL_AtomicLock(SDL_SpinLock *lock)
             iterations++;
             PAUSE_INSTRUCTION();
         } else {
+#ifdef __EMSCRIPTEN__
+            /* dusty-bytes Phase 5.14: On Emscripten with pthreads, SDL_Delay(0)
+            ** calls emscripten_proxy_execute_queue which reads the system proxy
+            ** queue.  Under heap pressure at post-victory, the proxy-queue
+            ** task_queues array may be stale/corrupt, causing a WASM OOB trap
+            ** in get_tasks_for_thread.  Busy-wait instead of draining the queue
+            ** from a timer-thread spinlock path; this is safe because spinlocks
+            ** should only be contended briefly and the timer thread's CPU budget
+            ** is negligible. */
+            PAUSE_INSTRUCTION();
+#else
             /* !!! FIXME: this doesn't definitely give up the current timeslice, it does different things on various platforms. */
             SDL_Delay(0);
+#endif
         }
     }
 }
