@@ -17,6 +17,12 @@
 #include "lstate.h"
 #include "lstring.h"
 
+#ifdef __EMSCRIPTEN__
+#include <stdint.h>
+#include <emscripten/heap.h>
+#include "ldo.h"
+#endif
+
 
 
 void luaS_resize (lua_State *L, int newsize) {
@@ -79,6 +85,36 @@ TString *luaS_newlstr (lua_State *L, const char *str, size_t l) {
   size_t l1;
   for (l1=l; l1>=step; l1-=step)  /* compute hash */
     h = h ^ ((h<<5)+(h>>2)+cast(unsigned char, str[l1-1]));
+  /* dusty-bytes Phase 5.13: strt corruption guard.
+  ** Guard against two forms of corruption that cause WASM OOB/unaligned traps:
+  **  1. strt.size is 0 or not a power-of-2 → lmod() returns huge index → OOB
+  **  2. strt.hash pointer is near WASM memory end → hash[h] exceeds bounds
+  ** Log via fprintf(stderr) (safe from corrupted heap; avoids MAIN_THREAD_EM_ASM
+  ** proxy which also uses malloc) then throw LUA_ERRMEM so lua_pcall catches it. */
+#ifdef __EMSCRIPTEN__
+  {
+    int sz = G(L)->strt.size;
+    uintptr_t hash_ptr = (uintptr_t)G(L)->strt.hash;
+    /* WASM linear memory end in bytes */
+    uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
+    int bad = (sz <= 0 || (sz & (sz - 1)) != 0
+               || hash_ptr + (uintptr_t)(unsigned)sz * sizeof(GCObject*) > wasm_end
+               || hash_ptr > wasm_end);
+    if (bad) {
+      /* Throw immediately without any logging — the heap is corrupt at this
+      ** point so even fprintf/MAIN_THREAD_EM_ASM may crash (see Phase 5.12b
+      ** replay where em_task_queue_create got an unaligned ptr from malloc).
+      ** The values are stored in volatile locals so they survive as debug info
+      ** in the call stack (visible in browser devtools → wasm locals panel). */
+      volatile int dbg_sz = sz;
+      volatile uintptr_t dbg_hash = hash_ptr;
+      volatile int dbg_nuse = G(L)->strt.nuse;
+      volatile uintptr_t dbg_end = wasm_end;
+      (void)dbg_sz; (void)dbg_hash; (void)dbg_nuse; (void)dbg_end;
+      luaD_throw(L, LUA_ERRMEM);
+    }
+  }
+#endif
   for (o = G(L)->strt.hash[lmod(h, G(L)->strt.size)];
        o != NULL;
        o = o->gch.next) {
