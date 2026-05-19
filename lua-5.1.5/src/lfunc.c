@@ -179,7 +179,6 @@ const char *luaF_getlocalname (const Proto *f, int local_number, int pc) {
   if (f->sizelocvars > 0) {
     uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
     uintptr_t arr = (uintptr_t)f->locvars;
-    /* Reject NULL, misaligned (LocVar is int-aligned), or out-of-range array. */
     /* Reject NULL, misaligned (LocVar is int-aligned), unreasonable count,
     ** or array extending past WASM memory end. */
     if (arr == 0
@@ -192,8 +191,21 @@ const char *luaF_getlocalname (const Proto *f, int local_number, int pc) {
   for (i = 0; i<f->sizelocvars && f->locvars[i].startpc <= pc; i++) {
     if (pc < f->locvars[i].endpc) {  /* is variable active? */
       local_number--;
-      if (local_number == 0)
+      if (local_number == 0) {
+#ifdef __EMSCRIPTEN__
+        /* Secondary guard: also validate the varname TString pointer.
+        ** Even if locvars array is valid, individual varname pointers may be
+        ** stale (already freed or past current heap). */
+        {
+          const TString *ts = f->locvars[i].varname;
+          uintptr_t wasm_end2 = (uintptr_t)emscripten_get_heap_size();
+          uintptr_t q = (uintptr_t)ts;
+          if (q == 0 || q + sizeof(TString) + 1 > wasm_end2)
+            return NULL;
+        }
+#endif
         return getstr(f->locvars[i].varname);
+      }
     }
   }
   return NULL;  /* not found */
