@@ -167,30 +167,30 @@ void luaF_freeclosure (lua_State *L, Closure *c) {
 */
 const char *luaF_getlocalname (const Proto *f, int local_number, int pc) {
   int i;
+#ifdef __EMSCRIPTEN__
+  /* dusty-bytes Phase 5.14 (v2): guard the entire locvars array access.
+  ** Under heap pressure at post-victory (frame ~20400) the Proto's locvars
+  ** pointer or its backing array may be heap-corrupted, causing an OOB trap
+  ** on the very first f->locvars[i].startpc read in the loop below.
+  **
+  ** Strategy: validate f->locvars array bounds before entering the loop.
+  ** If the array is suspect, bail out early → caller gets NULL → error
+  ** message falls back to "attempt to %s a %s value" (no variable name). */
+  if (f->sizelocvars > 0) {
+    uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
+    uintptr_t arr = (uintptr_t)f->locvars;
+    /* Reject NULL, misaligned (LocVar is int-aligned), or out-of-range array. */
+    if (arr == 0
+        || (arr & 3) != 0
+        || arr + (uintptr_t)(unsigned)f->sizelocvars * sizeof(LocVar) > wasm_end)
+      return NULL;
+  }
+#endif
   for (i = 0; i<f->sizelocvars && f->locvars[i].startpc <= pc; i++) {
     if (pc < f->locvars[i].endpc) {  /* is variable active? */
       local_number--;
-      if (local_number == 0) {
-#ifdef __EMSCRIPTEN__
-        /* dusty-bytes Phase 5.14: guard against corrupt varname TString pointer.
-        ** Under heap pressure the locvars[i].varname pointer may be stale/freed
-        ** memory, causing getstr() (which accesses ts+1) to OOB into WASM memory.
-        ** Validate the pointer and the string data region before dereferencing.
-        ** Return NULL on failure → caller falls back to "(*temporary)". */
-        {
-          const TString *ts = f->locvars[i].varname;
-          uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
-          uintptr_t p = (uintptr_t)ts;
-          /* TString header + at least one byte for the string itself */
-          if (p == 0 || p + sizeof(TString) + 1 > wasm_end)
-            return NULL;
-          /* also validate that the data region (ts+1 .. ts+1+len) is in bounds */
-          if (p + sizeof(TString) + ts->tsv.len + 1 > wasm_end)
-            return NULL;
-        }
-#endif
+      if (local_number == 0)
         return getstr(f->locvars[i].varname);
-      }
     }
   }
   return NULL;  /* not found */
