@@ -180,8 +180,11 @@ const char *luaF_getlocalname (const Proto *f, int local_number, int pc) {
     uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
     uintptr_t arr = (uintptr_t)f->locvars;
     /* Reject NULL, misaligned (LocVar is int-aligned), or out-of-range array. */
+    /* Reject NULL, misaligned (LocVar is int-aligned), unreasonable count,
+    ** or array extending past WASM memory end. */
     if (arr == 0
         || (arr & 3) != 0
+        || (unsigned)f->sizelocvars > 65535u          /* sanity: no Lua proto has >65k locals */
         || arr + (uintptr_t)(unsigned)f->sizelocvars * sizeof(LocVar) > wasm_end)
       return NULL;
   }
