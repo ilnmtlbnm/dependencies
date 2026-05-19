@@ -18,6 +18,10 @@
 #include "lobject.h"
 #include "lstate.h"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 
 
 /*
@@ -94,8 +98,20 @@ void *luaM_realloc_ (lua_State *L, void *block, size_t osize, size_t nsize) {
   f  = (g->frealloc == s_saved_frealloc) ? g->frealloc : s_saved_frealloc;
   ud = (g->frealloc == s_saved_frealloc) ? g->ud : s_saved_ud;
   block = (*f)(ud, block, osize, nsize);
-  if (block == NULL && nsize > 0)
+  if (block == NULL && nsize > 0) {
+#ifdef __EMSCRIPTEN__
+    /* dusty-bytes: log OOM before the longjmp so the console shows the
+     * allocation size.  MAIN_THREAD_EM_ASM is safe here because the Lua
+     * state runs on the game pthread (not the main thread); the macro
+     * proxies the call to the main thread synchronously.              */
+    MAIN_THREAD_EM_ASM({
+      console.warn('[lua-alloc:warn] OOM nsize=' + $0
+                   + ' osize=' + $1
+                   + ' totalbytes=' + $2);
+    }, (int)nsize, (int)osize, (int)g->totalbytes);
+#endif
     luaD_throw(L, LUA_ERRMEM);
+  }
   lua_assert((nsize == 0) == (block == NULL));
   g->totalbytes = (g->totalbytes - osize) + nsize;
   return block;
