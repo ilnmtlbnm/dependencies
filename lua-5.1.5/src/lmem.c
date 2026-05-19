@@ -73,10 +73,27 @@ void *luaM_toobig (lua_State *L) {
 /*
 ** generic allocation routine.
 */
+/* dusty-bytes: save the original frealloc pointer on first use to guard
+ * against heap corruption overwriting g->frealloc at runtime.  If g->frealloc
+ * has been clobbered, fall back to the saved pointer.  This prevents the
+ * "function signature mismatch" WASM trap that occurs when the game's audio
+ * threading corrupts Lua's global state during long sessions.           */
+static lua_Alloc s_saved_frealloc = NULL;
+static void *s_saved_ud = NULL;
+
 void *luaM_realloc_ (lua_State *L, void *block, size_t osize, size_t nsize) {
   global_State *g = G(L);
+  lua_Alloc f;
+  void *ud;
   lua_assert((osize == 0) == (block == NULL));
-  block = (*g->frealloc)(g->ud, block, osize, nsize);
+  /* Save the allocator on first use; use saved copy if g->frealloc is clobbered. */
+  if (s_saved_frealloc == NULL) {
+    s_saved_frealloc = g->frealloc;
+    s_saved_ud = g->ud;
+  }
+  f  = (g->frealloc == s_saved_frealloc) ? g->frealloc : s_saved_frealloc;
+  ud = (g->frealloc == s_saved_frealloc) ? g->ud : s_saved_ud;
+  block = (*f)(ud, block, osize, nsize);
   if (block == NULL && nsize > 0)
     luaD_throw(L, LUA_ERRMEM);
   lua_assert((nsize == 0) == (block == NULL));
