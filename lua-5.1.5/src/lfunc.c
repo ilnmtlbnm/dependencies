@@ -18,6 +18,11 @@
 #include "lobject.h"
 #include "lstate.h"
 
+#ifdef __EMSCRIPTEN__
+#include <stdint.h>
+#include <emscripten/heap.h>
+#endif
+
 
 
 Closure *luaF_newCclosure (lua_State *L, int nelems, Table *e) {
@@ -165,8 +170,27 @@ const char *luaF_getlocalname (const Proto *f, int local_number, int pc) {
   for (i = 0; i<f->sizelocvars && f->locvars[i].startpc <= pc; i++) {
     if (pc < f->locvars[i].endpc) {  /* is variable active? */
       local_number--;
-      if (local_number == 0)
+      if (local_number == 0) {
+#ifdef __EMSCRIPTEN__
+        /* dusty-bytes Phase 5.14: guard against corrupt varname TString pointer.
+        ** Under heap pressure the locvars[i].varname pointer may be stale/freed
+        ** memory, causing getstr() (which accesses ts+1) to OOB into WASM memory.
+        ** Validate the pointer and the string data region before dereferencing.
+        ** Return NULL on failure → caller falls back to "(*temporary)". */
+        {
+          const TString *ts = f->locvars[i].varname;
+          uintptr_t wasm_end = (uintptr_t)emscripten_get_heap_size();
+          uintptr_t p = (uintptr_t)ts;
+          /* TString header + at least one byte for the string itself */
+          if (p == 0 || p + sizeof(TString) + 1 > wasm_end)
+            return NULL;
+          /* also validate that the data region (ts+1 .. ts+1+len) is in bounds */
+          if (p + sizeof(TString) + ts->tsv.len + 1 > wasm_end)
+            return NULL;
+        }
+#endif
         return getstr(f->locvars[i].varname);
+      }
     }
   }
   return NULL;  /* not found */
