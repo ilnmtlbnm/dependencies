@@ -1006,7 +1006,12 @@ namespace gcn
 
         for (Widget* w : mChildren)
         {
-            w->_logic();
+            // dusty-bytes: guard stale child pointers — Lua GC may have freed a
+            // widget that was added to mChildren but not properly removed first.
+            if (widgetExists(w))
+            {
+                w->_logic();
+            }
         }
     }
 

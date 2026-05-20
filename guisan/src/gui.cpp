@@ -87,6 +87,11 @@ namespace gcn
         delete mFocusHandler;
     }
 
+    // dusty-bytes: stored expected vtable pointer of mTop to detect memory reuse.
+    // When mTop's widget is freed and a different type is allocated at the same address,
+    // the vtable pointer changes — we detect this and refuse to call _logic().
+    static const void* s_mTopVtable = nullptr;
+
     void Gui::setTop(Widget* top)
     {
         if (mTop != nullptr)
@@ -99,6 +104,8 @@ namespace gcn
         }
 
         mTop = top;
+        // Store the vtable pointer of the new top widget for validation in logic().
+        s_mTopVtable = (mTop != nullptr) ? *reinterpret_cast<const void* const*>(mTop) : nullptr;
     }
 
     Widget* Gui::getTop() const
@@ -144,7 +151,21 @@ namespace gcn
             handleMouseInput();
         }
 
-        mTop->_logic();
+        // dusty-bytes: guard stale mTop — if the widget was freed by Lua GC
+        // (e.g., a MenuScreen created and immediately collected), mTop is dangling.
+        // widgetExists() alone is insufficient because of memory reuse: a new widget
+        // at the same address adds itself to mWidgetInstances, making widgetExists()
+        // return true even though the ORIGINAL mTop vtable is gone.
+        // We also validate that mTop's vtable pointer matches what it was when setTop()
+        // was last called.  A vtable mismatch means a different object type is now at
+        // that address → skip the call to prevent "function signature mismatch" trap.
+        bool mTopValid = (mTop != nullptr)
+            && Widget::widgetExists(mTop)
+            && (*reinterpret_cast<const void* const*>(mTop) == s_mTopVtable);
+        if (mTopValid)
+        {
+            mTop->_logic();
+        }
     }
 
     void Gui::draw()
@@ -156,6 +177,13 @@ namespace gcn
         if (mGraphics == nullptr)
         {
             throw GCN_EXCEPTION("No graphics set");
+        }
+
+        // dusty-bytes: guard stale mTop — same vtable check as in logic().
+        if (!Widget::widgetExists(mTop)
+            || *reinterpret_cast<const void* const*>(mTop) != s_mTopVtable)
+        {
+            return;
         }
 
         if (!mTop->isVisible())
