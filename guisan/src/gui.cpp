@@ -674,9 +674,21 @@ namespace gcn
                 mouseEvent.mY = y - widgetY;
                 mouseEvent.mDistributor = widget;
 
+                // dusty-bytes: snapshot the listener list before iterating, mirror of
+                // the fix in Widget::distributeActionEvent. mouseClicked → Lua via
+                // LuaActionListener::action → Lua may rebuild the widget tree (HUD
+                // updates after unit selection / command-panel refresh / menu open).
+                // Iterating the live std::list while Lua mutates it walks into freed
+                // nodes; under wasm bounds-checking that traps "memory access out of
+                // bounds". A snapshot of pointers + null/widgetExists guard around
+                // each call survives the mutation.
+                const std::list<MouseListener*> mouseListeners = widget->_getMouseListeners();
+
                 // Send the event to all mouse listeners of the widget.
-                for (MouseListener* mouseListener : widget->_getMouseListeners())
+                for (MouseListener* mouseListener : mouseListeners)
                 {
+                    if (!mouseListener) continue;
+                    if (!Widget::widgetExists(widget)) break;
                     switch (mouseEvent.getType())
                     {
                         case MouseEvent::Entered: mouseListener->mouseEntered(mouseEvent); break;
