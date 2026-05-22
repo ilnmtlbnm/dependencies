@@ -25,6 +25,9 @@
 #if SDL_VIDEO_DRIVER_EMSCRIPTEN
 
 #include <emscripten/html5.h>
+#ifdef __EMSCRIPTEN_PTHREADS__
+#include <pthread.h>
+#endif
 
 #include "../../events/SDL_events_c.h"
 #include "../../events/SDL_keyboard_c.h"
@@ -36,6 +39,23 @@
 #include "SDL_hints.h"
 
 #define FULLSCREEN_MASK ( SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN )
+
+/* [dusty-bytes] Route Emscripten DOM events to the registering (engine) pthread.
+ * The plain emscripten_set_*_callback() macros expand to
+ *   _on_thread(..., EM_CALLBACK_THREAD_CONTEXT_CALLING_THREAD).
+ * In library_html5.js, CALLING_THREAD resolves to
+ * PThread.currentProxiedOperationCallerThread, which is 0 (= main browser thread)
+ * outside a proxied op. SDL is initialized on the engine pthread, so its TLS slot
+ * for the per-thread error buffer lives there. A DOM event delivered to the main
+ * browser thread will trigger SDL_SetError → SDL_GetErrBuf → SDL_TLSSet, and the
+ * SDL_realloc indirect-call traps under Emscripten pthread (null function /
+ * function-signature-mismatch). Passing pthread_self() at registration time
+ * forwards events to the engine pthread, where SDL state lives. */
+#ifdef __EMSCRIPTEN_PTHREADS__
+#define DUSTY_EVENT_THREAD pthread_self()
+#else
+#define DUSTY_EVENT_THREAD EM_CALLBACK_THREAD_CONTEXT_MAIN_RUNTIME_THREAD
+#endif
 
 /*
 .keyCode to scancode
@@ -722,39 +742,42 @@ Emscripten_RegisterEventHandlers(SDL_WindowData *data)
     const char *keyElement;
 
     /* There is only one window and that window is the canvas */
-    emscripten_set_mousemove_callback(data->canvas_id, data, 0, Emscripten_HandleMouseMove);
+    /* [dusty-bytes] Register on engine pthread via DUSTY_EVENT_THREAD (see top of file).
+     * beforeunload stays on MAIN_RUNTIME_THREAD because the browser needs the
+     * return value synchronously on the page lifecycle thread. */
+    emscripten_set_mousemove_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleMouseMove, DUSTY_EVENT_THREAD);
 
-    emscripten_set_mousedown_callback(data->canvas_id, data, 0, Emscripten_HandleMouseButton);
-    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandleMouseButton);
+    emscripten_set_mousedown_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleMouseButton, DUSTY_EVENT_THREAD);
+    emscripten_set_mouseup_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandleMouseButton, DUSTY_EVENT_THREAD);
 
-    emscripten_set_mouseenter_callback(data->canvas_id, data, 0, Emscripten_HandleMouseFocus);
-    emscripten_set_mouseleave_callback(data->canvas_id, data, 0, Emscripten_HandleMouseFocus);
+    emscripten_set_mouseenter_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleMouseFocus, DUSTY_EVENT_THREAD);
+    emscripten_set_mouseleave_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleMouseFocus, DUSTY_EVENT_THREAD);
 
-    emscripten_set_wheel_callback(data->canvas_id, data, 0, Emscripten_HandleWheel);
+    emscripten_set_wheel_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleWheel, DUSTY_EVENT_THREAD);
 
-    emscripten_set_focus_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleFocus);
-    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleFocus);
+    emscripten_set_focus_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleFocus, DUSTY_EVENT_THREAD);
+    emscripten_set_blur_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleFocus, DUSTY_EVENT_THREAD);
 
-    emscripten_set_touchstart_callback(data->canvas_id, data, 0, Emscripten_HandleTouch);
-    emscripten_set_touchend_callback(data->canvas_id, data, 0, Emscripten_HandleTouch);
-    emscripten_set_touchmove_callback(data->canvas_id, data, 0, Emscripten_HandleTouch);
-    emscripten_set_touchcancel_callback(data->canvas_id, data, 0, Emscripten_HandleTouch);
+    emscripten_set_touchstart_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleTouch, DUSTY_EVENT_THREAD);
+    emscripten_set_touchend_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleTouch, DUSTY_EVENT_THREAD);
+    emscripten_set_touchmove_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleTouch, DUSTY_EVENT_THREAD);
+    emscripten_set_touchcancel_callback_on_thread(data->canvas_id, data, 0, Emscripten_HandleTouch, DUSTY_EVENT_THREAD);
 
-    emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandlePointerLockChange);
+    emscripten_set_pointerlockchange_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandlePointerLockChange, DUSTY_EVENT_THREAD);
 
     /* Keyboard events are awkward */
     keyElement = SDL_GetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT);
     if (!keyElement) keyElement = EMSCRIPTEN_EVENT_TARGET_WINDOW;
 
-    emscripten_set_keydown_callback(keyElement, data, 0, Emscripten_HandleKey);
-    emscripten_set_keyup_callback(keyElement, data, 0, Emscripten_HandleKey);
-    emscripten_set_keypress_callback(keyElement, data, 0, Emscripten_HandleKeyPress);
+    emscripten_set_keydown_callback_on_thread(keyElement, data, 0, Emscripten_HandleKey, DUSTY_EVENT_THREAD);
+    emscripten_set_keyup_callback_on_thread(keyElement, data, 0, Emscripten_HandleKey, DUSTY_EVENT_THREAD);
+    emscripten_set_keypress_callback_on_thread(keyElement, data, 0, Emscripten_HandleKeyPress, DUSTY_EVENT_THREAD);
 
-    emscripten_set_fullscreenchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandleFullscreenChange);
+    emscripten_set_fullscreenchange_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, data, 0, Emscripten_HandleFullscreenChange, DUSTY_EVENT_THREAD);
 
-    emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleResize);
+    emscripten_set_resize_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, data, 0, Emscripten_HandleResize, DUSTY_EVENT_THREAD);
 
-    emscripten_set_visibilitychange_callback(data, 0, Emscripten_HandleVisibilityChange);
+    emscripten_set_visibilitychange_callback_on_thread(data, 0, Emscripten_HandleVisibilityChange, DUSTY_EVENT_THREAD);
 
     emscripten_set_beforeunload_callback(data, Emscripten_HandleBeforeUnload);
 }
@@ -765,40 +788,41 @@ Emscripten_UnregisterEventHandlers(SDL_WindowData *data)
     const char *target;
 
     /* only works due to having one window */
-    emscripten_set_mousemove_callback(data->canvas_id, NULL, 0, NULL);
+    /* [dusty-bytes] Use _on_thread variants for symmetry with the register path. */
+    emscripten_set_mousemove_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_mousedown_callback(data->canvas_id, NULL, 0, NULL);
-    emscripten_set_mouseup_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL);
+    emscripten_set_mousedown_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_mouseup_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_mouseenter_callback(data->canvas_id, NULL, 0, NULL);
-    emscripten_set_mouseleave_callback(data->canvas_id, NULL, 0, NULL);
+    emscripten_set_mouseenter_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_mouseleave_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_wheel_callback(data->canvas_id, NULL, 0, NULL);
+    emscripten_set_wheel_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_focus_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL);
-    emscripten_set_blur_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL);
+    emscripten_set_focus_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_blur_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_touchstart_callback(data->canvas_id, NULL, 0, NULL);
-    emscripten_set_touchend_callback(data->canvas_id, NULL, 0, NULL);
-    emscripten_set_touchmove_callback(data->canvas_id, NULL, 0, NULL);
-    emscripten_set_touchcancel_callback(data->canvas_id, NULL, 0, NULL);
+    emscripten_set_touchstart_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_touchend_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_touchmove_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_touchcancel_callback_on_thread(data->canvas_id, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL);
+    emscripten_set_pointerlockchange_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
     target = SDL_GetHint(SDL_HINT_EMSCRIPTEN_KEYBOARD_ELEMENT);
     if (!target) {
         target = EMSCRIPTEN_EVENT_TARGET_WINDOW;
     }
 
-    emscripten_set_keydown_callback(target, NULL, 0, NULL);
-    emscripten_set_keyup_callback(target, NULL, 0, NULL);
-    emscripten_set_keypress_callback(target, NULL, 0, NULL);
+    emscripten_set_keydown_callback_on_thread(target, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_keyup_callback_on_thread(target, NULL, 0, NULL, DUSTY_EVENT_THREAD);
+    emscripten_set_keypress_callback_on_thread(target, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_fullscreenchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL);
+    emscripten_set_fullscreenchange_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_resize_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL);
+    emscripten_set_resize_callback_on_thread(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
-    emscripten_set_visibilitychange_callback(NULL, 0, NULL);
+    emscripten_set_visibilitychange_callback_on_thread(NULL, 0, NULL, DUSTY_EVENT_THREAD);
 
     emscripten_set_beforeunload_callback(NULL, NULL);
 }
