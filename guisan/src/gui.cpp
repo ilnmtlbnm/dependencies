@@ -675,20 +675,23 @@ namespace gcn
                 mouseEvent.mDistributor = widget;
 
                 // dusty-bytes: snapshot the listener list before iterating, mirror of
-                // the fix in Widget::distributeActionEvent. mouseClicked → Lua via
-                // LuaActionListener::action → Lua may rebuild the widget tree (HUD
-                // updates after unit selection / command-panel refresh / menu open).
-                // Iterating the live std::list while Lua mutates it walks into freed
-                // nodes; under wasm bounds-checking that traps "memory access out of
-                // bounds". A snapshot of pointers + null/widgetExists guard around
-                // each call survives the mutation.
+                // the fix in Widget::distributeActionEvent (a033f32). mouseClicked →
+                // Lua via LuaActionListener::action → Lua may rebuild the widget tree
+                // (HUD updates after unit selection / command-panel refresh / menu
+                // open). Iterating the live std::list while Lua mutates it walks into
+                // freed nodes; under wasm bounds-checking that traps "memory access
+                // out of bounds". A snapshot of pointers survives the mutation.
+                //
+                // We deliberately do NOT call Widget::widgetExists() per iteration —
+                // that walks a static list which itself can be corrupted by the same
+                // Lua re-entry, and the walk hangs (see follow-up patch on
+                // widgetExists for the iteration-length safety net).
                 const std::list<MouseListener*> mouseListeners = widget->_getMouseListeners();
 
                 // Send the event to all mouse listeners of the widget.
                 for (MouseListener* mouseListener : mouseListeners)
                 {
                     if (!mouseListener) continue;
-                    if (!Widget::widgetExists(widget)) break;
                     switch (mouseEvent.getType())
                     {
                         case MouseEvent::Entered: mouseListener->mouseEntered(mouseEvent); break;

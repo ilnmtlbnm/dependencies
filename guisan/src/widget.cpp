@@ -521,7 +521,21 @@ namespace gcn
 
     bool Widget::widgetExists(const Widget* widget)
     {
-        return std::find(mWidgetInstances.begin(), mWidgetInstances.end(), widget) != mWidgetInstances.end();
+        // dusty-bytes: defensive length bound. If Lua re-entry corrupts
+        // mWidgetInstances (cycle in next-ptrs, unbounded leak) the plain std::find
+        // walks forever and wedges the engine pthread. 200k entries is well above
+        // any legitimate widget count for WC2 (in-game HUD ≈ tens of widgets, every
+        // open menu adds ~20) and the cost of bounded walk over a real list is
+        // negligible. Returning false on overrun is safe: callers treat "not found"
+        // as "skip this widget", same as a destroyed widget.
+        const size_t kMaxWidgets = 200000;
+        size_t count = 0;
+        for (const Widget* w : mWidgetInstances)
+        {
+            if (++count > kMaxWidgets) return false;
+            if (w == widget) return true;
+        }
+        return false;
     }
 
     bool Widget::isTabInEnabled() const
