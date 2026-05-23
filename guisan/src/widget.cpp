@@ -76,6 +76,18 @@
 
 #include <algorithm>
 
+#ifdef DUSTY_DME_TRACE
+#include <cstdio>
+extern "C" void dusty_trace_push(const char *msg);
+#define DAE_TRACE(fmt, ...) do { \
+    char _b[160]; \
+    snprintf(_b, sizeof(_b), fmt, ##__VA_ARGS__); \
+    dusty_trace_push(_b); \
+} while (0)
+#else
+#define DAE_TRACE(fmt, ...) ((void)0)
+#endif
+
 namespace gcn
 {
     Font* Widget::mGlobalFont = nullptr;
@@ -89,6 +101,20 @@ namespace gcn
 
     Widget::~Widget()
     {
+        // dusty-bytes: remove from the global widget registry FIRST, before
+        // any callback runs. Upstream left this for last, which means during
+        // the destructor's death-listener loop (which routinely runs Lua
+        // callbacks that can open menus / dispatch mouse events / etc.),
+        // widgetExists(this) still returns TRUE — defeating every other
+        // widgetExists-based UAF guard in the engine. A mid-destruction
+        // mouse dispatch reads `this->mActionEventId` and traps "memory
+        // access out of bounds" / "table index is out of bounds" because
+        // earlier destructor work has already partially torn down the
+        // widget's state. Removing from the registry up front means any
+        // re-entrant code that walks back here via widgetExists is told
+        // "not a live widget anymore" and bails cleanly.
+        mWidgetInstances.remove(this);
+
         if (mParent != nullptr)
         {
             mParent->remove(this);
@@ -106,8 +132,6 @@ namespace gcn
         }
 
         _setFocusHandler(nullptr);
-
-        mWidgetInstances.remove(this);
     }
 
     void Widget::drawFrame(Graphics* graphics)
@@ -762,6 +786,22 @@ namespace gcn
 
     void Widget::distributeActionEvent()
     {
+        DAE_TRACE("[dae] enter this=%p", (const void*)this);
+        // dusty-bytes: validate `this` at function entry. Callers (e.g.
+        // Button::mouseClicked, dispatched from Gui::distributeMouseEvent's
+        // listener loop) may have invoked us through a stale vtable on a
+        // freed Button — combat-driven HUD churn destroys command-panel
+        // buttons aggressively. The first thing we'd otherwise do is access
+        // this->mActionEventId and this->mActionListeners, dereferencing
+        // freed memory and trapping. mWidgetInstances includes only live
+        // widgets, so widgetExists(this) is the right gate.
+        if (!widgetExists(this))
+        {
+            DAE_TRACE("[dae] bail not-in-registry");
+            return;
+        }
+        DAE_TRACE("[dae] post-widgetExists pre-mActionEventId this=%p", (const void*)this);
+
         // dusty-bytes: snapshot the listener list before iterating. action()
         // calls into Lua (via LuaActionListener::action) which can open / close
         // sub-menus, register / remove listeners, even free the surrounding
@@ -773,7 +813,19 @@ namespace gcn
 
         for (ActionListener* actionListener : listeners)
         {
-            if (actionListener) actionListener->action(actionEvent);
+            if (!actionListener) continue;
+            // dusty-bytes: a prior listener's action() may have run Lua that
+            // destroyed `this` widget — listeners are typically owned by the
+            // widget so the remaining listener pointers in the snapshot are
+            // now dangling. Calling action() through a freed listener
+            // dereferences a stale vtable and traps "table index is out of
+            // bounds" / "memory access out of bounds". Validate `this` still
+            // exists before each dispatch — if gone, abandon the loop.
+            if (!widgetExists(this))
+            {
+                break;
+            }
+            actionListener->action(actionEvent);
         }
     }
 

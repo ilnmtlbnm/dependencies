@@ -457,6 +457,15 @@ namespace gcn
             sourceWidget = mFocusHandler->getDraggedWidget();
         }
 
+        // dusty-bytes: sourceWidget can be stale (from dragged-widget slot
+        // or from a getMouseEventSource result on a freed tree). Validate
+        // before the virtual getAbsolutePosition/isModalFocused/requestFocus
+        // calls below, all of which would trap on a freed widget.
+        if (sourceWidget == nullptr || !Widget::widgetExists(sourceWidget))
+        {
+            return;
+        }
+
         int sourceWidgetX, sourceWidgetY;
         sourceWidget->getAbsolutePosition(sourceWidgetX, sourceWidgetY);
 
@@ -500,6 +509,9 @@ namespace gcn
             sourceWidget = mFocusHandler->getDraggedWidget();
         }
 
+        // dusty-bytes: validate before virtual getAbsolutePosition.
+        if (sourceWidget == nullptr || !Widget::widgetExists(sourceWidget)) return;
+
         int sourceWidgetX, sourceWidgetY;
         sourceWidget->getAbsolutePosition(sourceWidgetX, sourceWidgetY);
 
@@ -519,6 +531,9 @@ namespace gcn
             sourceWidget = mFocusHandler->getDraggedWidget();
         }
 
+        // dusty-bytes: validate before virtual getAbsolutePosition.
+        if (sourceWidget == nullptr || !Widget::widgetExists(sourceWidget)) return;
+
         int sourceWidgetX, sourceWidgetY;
         sourceWidget->getAbsolutePosition(sourceWidgetX, sourceWidgetY);
 
@@ -531,16 +546,20 @@ namespace gcn
 
     void Gui::handleMouseReleased(const MouseInput& mouseInput)
     {
+        DME_TRACE("[hmr] enter x=%d y=%d btn=%d", mouseInput.getX(), mouseInput.getY(), mouseInput.getButton());
         Widget* sourceWidget = getMouseEventSource(mouseInput.getX(), mouseInput.getY());
+        DME_TRACE("[hmr] post-getEventSource sw=%p", (void*)sourceWidget);
 
         if (mFocusHandler->getDraggedWidget() != nullptr)
         {
+            DME_TRACE("[hmr] dragged=%p", (void*)mFocusHandler->getDraggedWidget());
             if (sourceWidget != mFocusHandler->getLastWidgetPressed())
             {
                 mFocusHandler->setLastWidgetPressed(nullptr);
             }
 
             sourceWidget = mFocusHandler->getDraggedWidget();
+            DME_TRACE("[hmr] sw-from-dragged sw=%p", (void*)sourceWidget);
         }
 
         // dusty-bytes: sourceWidget may have come from focus handler's
@@ -549,17 +568,22 @@ namespace gcn
         // any link is freed. Validate first.
         if (sourceWidget == nullptr || !Widget::widgetExists(sourceWidget))
         {
+            DME_TRACE("[hmr] sw invalid, bail");
             return;
         }
 
         int sourceWidgetX, sourceWidgetY;
+        DME_TRACE("[hmr] pre-getAbsPos sw=%p", (void*)sourceWidget);
         sourceWidget->getAbsolutePosition(sourceWidgetX, sourceWidgetY);
+        DME_TRACE("[hmr] post-getAbsPos x=%d y=%d", sourceWidgetX, sourceWidgetY);
 
+        DME_TRACE("[hmr] pre-distribute Released");
         distributeMouseEvent(sourceWidget,
                              MouseEvent::Released,
                              mouseInput.getButton(),
                              mouseInput.getX(),
                              mouseInput.getY());
+        DME_TRACE("[hmr] post-distribute Released");
 
         // dusty-bytes: the Released dispatch above runs listener callbacks
         // that may call into Lua and rebuild the widget tree, freeing
@@ -595,12 +619,27 @@ namespace gcn
 
     Widget* Gui::getWidgetAt(int x, int y)
     {
+        // dusty-bytes: mTop and its descendants are walked here via virtual
+        // dispatch (getAbsolutePosition, getWidgetAt). Combat-driven HUD
+        // rebuilds can leave the tree with stale pointers — a child node
+        // freed but a sibling still pointing at it. Calling a virtual method
+        // through such a pointer reads a corrupted vtable slot and traps
+        // "table index is out of bounds" under wasm bounds-check.
+        if (mTop == nullptr || !Widget::widgetExists(mTop))
+        {
+            return nullptr;
+        }
         // If the widget's parent has no child then we have found the widget..
         Widget* parent = mTop;
         Widget* child = mTop;
 
         while (child != nullptr)
         {
+            // dusty-bytes: validate before each virtual dispatch as we walk.
+            if (!Widget::widgetExists(parent))
+            {
+                return nullptr;
+            }
             Widget* swap = child;
             int parentX, parentY;
             parent->getAbsolutePosition(parentX, parentY);
@@ -632,10 +671,20 @@ namespace gcn
     {
         Widget* widget = getWidgetAt(x, y);
 
-        if (mFocusHandler->getModalMouseInputFocused() != nullptr
-            && !widget->isModalMouseInputFocused())
+        // dusty-bytes: widget may be null (mTop gone) or stale from getWidgetAt.
+        // isModalMouseInputFocused() is virtual — validate before dispatch.
+        if (widget == nullptr || !Widget::widgetExists(widget))
         {
-            return mFocusHandler->getModalMouseInputFocused();
+            // No valid widget at point — fall back to modal-mouse focused if any,
+            // else return nullptr so callers can bail.
+            Widget* modal = mFocusHandler->getModalMouseInputFocused();
+            return (modal != nullptr && Widget::widgetExists(modal)) ? modal : nullptr;
+        }
+
+        Widget* modal = mFocusHandler->getModalMouseInputFocused();
+        if (modal != nullptr && Widget::widgetExists(modal) && !widget->isModalMouseInputFocused())
+        {
+            return modal;
         }
 
         return widget;
@@ -752,6 +801,20 @@ namespace gcn
                 {
                     ++lidx;
                     if (!mouseListener) continue;
+                    // dusty-bytes: a prior listener's callback may have run
+                    // Lua that destroyed `widget` (and with it, its listeners
+                    // — they're owned by the widget). The snapshot keeps the
+                    // pointer list alive but the listener OBJECTS at those
+                    // pointers can be freed mid-iteration. Calling
+                    // mouseListener->mouseXxx() on a freed listener
+                    // dereferences a stale vtable and traps. Revalidate
+                    // widget existence before each dispatch — if widget is
+                    // gone, all its listeners are gone too, abandon the loop.
+                    if (!Widget::widgetExists(widget))
+                    {
+                        DME_TRACE("[dme] iter=%d listener=%d widget-gone-bail", dmeIter, lidx);
+                        break;
+                    }
                     DME_TRACE("[dme] iter=%d listener=%d/%zu ptr=%p evType=%d pre", dmeIter, lidx, mouseListeners.size(), (void*)mouseListener, mouseEvent.getType());
                     switch (mouseEvent.getType())
                     {
