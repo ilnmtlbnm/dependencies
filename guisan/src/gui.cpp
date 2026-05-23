@@ -72,6 +72,25 @@
 
 #include <algorithm>
 
+// dusty-bytes: DME_TRACE is a compile-time-zero-cost diagnostic hook.
+// When DUSTY_DME_TRACE is defined it expands to a push into the C-side
+// trace ring in shared wasm memory (dusty_trace_push, exported by
+// stratagus/src/stratagus/dusty_input.cpp). JS reads via Module.HEAPU8
+// + dusty_trace_buf_addr. Off by default — enable only when hunting a
+// trap whose stack trace points into Gui::* and you need pre-trap
+// breadcrumbs. See docs/findings-logs/wc2-overnight-loop-2026-05-23.md
+// for the diagnostic procedure.
+#if defined(__EMSCRIPTEN__) && defined(DUSTY_DME_TRACE)
+extern "C" void dusty_trace_push(const char *msg);
+#define DME_TRACE(fmt, ...) do { \
+    char _b[256]; \
+    snprintf(_b, sizeof(_b), fmt, ##__VA_ARGS__); \
+    dusty_trace_push(_b); \
+} while (0)
+#else
+#define DME_TRACE(fmt, ...) ((void)0)
+#endif
+
 namespace gcn
 {
     Gui::Gui() : mFocusHandler(new FocusHandler())
@@ -524,6 +543,15 @@ namespace gcn
             sourceWidget = mFocusHandler->getDraggedWidget();
         }
 
+        // dusty-bytes: sourceWidget may have come from focus handler's
+        // dragged-widget slot, which can hold a stale pointer to a freed
+        // widget. getAbsolutePosition walks the parent chain and traps if
+        // any link is freed. Validate first.
+        if (sourceWidget == nullptr || !Widget::widgetExists(sourceWidget))
+        {
+            return;
+        }
+
         int sourceWidgetX, sourceWidgetY;
         sourceWidget->getAbsolutePosition(sourceWidgetX, sourceWidgetY);
 
@@ -533,8 +561,17 @@ namespace gcn
                              mouseInput.getX(),
                              mouseInput.getY());
 
+        // dusty-bytes: the Released dispatch above runs listener callbacks
+        // that may call into Lua and rebuild the widget tree, freeing
+        // sourceWidget. Without this guard the Clicked dispatch below
+        // enters distributeMouseEvent with a freed pointer and traps at
+        // the first dereference (modal-focus check). This is the WC2
+        // mid-combat OOB we've been chasing: every reproduction shows
+        // the trap in distributeMouseEvent immediately after a Released
+        // dispatch where a unit-death rebuilt the HUD.
         if (mouseInput.getButton() == mLastMousePressButton
-            && mFocusHandler->getLastWidgetPressed() == sourceWidget)
+            && mFocusHandler->getLastWidgetPressed() == sourceWidget
+            && Widget::widgetExists(sourceWidget))
         {
             distributeMouseEvent(sourceWidget,
                                  MouseEvent::Clicked,
@@ -625,6 +662,18 @@ namespace gcn
                                    bool force,
                                    bool toSourceOnly)
     {
+        DME_TRACE("[dme] enter src=%p type=%d btn=%d", (void*)source, type, button);
+
+        // dusty-bytes: entry guard. Callers (handleMouseReleased etc.) may
+        // pass a `source` that was freed by a prior dispatch's Lua callbacks
+        // — see the Released→Clicked sequence in handleMouseReleased. Without
+        // this guard, widget->isModalFocused() below is the trap site.
+        if (source == nullptr || !Widget::widgetExists(source))
+        {
+            DME_TRACE("[dme] entry-guard bail src=%p", (void*)source);
+            return;
+        }
+
         Widget* parent = source;
         Widget* widget = source;
 
@@ -654,21 +703,28 @@ namespace gcn
                               y,
                               mClickCount);
 
+        int dmeIter = 0;
         while (parent != nullptr)
         {
+            ++dmeIter;
+            DME_TRACE("[dme] iter=%d top w=%p p=%p", dmeIter, (void*)widget, (void*)parent);
             // If the widget has been removed due to input
             // cancel the distribution.
             if (!Widget::widgetExists(widget))
             {
+                DME_TRACE("[dme] iter=%d widget-gone", dmeIter);
                 break;
             }
 
             parent = widget->getParent();
+            DME_TRACE("[dme] iter=%d getParent=%p", dmeIter, (void*)parent);
 
             if (widget->isEnabled() || force)
             {
                 int widgetX, widgetY;
+                DME_TRACE("[dme] iter=%d pre-absPos", dmeIter);
                 widget->getAbsolutePosition(widgetX, widgetY);
+                DME_TRACE("[dme] iter=%d post-absPos x=%d y=%d", dmeIter, widgetX, widgetY);
 
                 mouseEvent.mX = x - widgetX;
                 mouseEvent.mY = y - widgetY;
@@ -686,12 +742,17 @@ namespace gcn
                 // that walks a static list which itself can be corrupted by the same
                 // Lua re-entry, and the walk hangs (see follow-up patch on
                 // widgetExists for the iteration-length safety net).
+                DME_TRACE("[dme] iter=%d pre-getListeners", dmeIter);
                 const std::list<MouseListener*> mouseListeners = widget->_getMouseListeners();
+                DME_TRACE("[dme] iter=%d post-getListeners n=%zu", dmeIter, mouseListeners.size());
 
                 // Send the event to all mouse listeners of the widget.
+                int lidx = 0;
                 for (MouseListener* mouseListener : mouseListeners)
                 {
+                    ++lidx;
                     if (!mouseListener) continue;
+                    DME_TRACE("[dme] iter=%d listener=%d/%zu ptr=%p evType=%d pre", dmeIter, lidx, mouseListeners.size(), (void*)mouseListener, mouseEvent.getType());
                     switch (mouseEvent.getType())
                     {
                         case MouseEvent::Entered: mouseListener->mouseEntered(mouseEvent); break;
@@ -709,6 +770,7 @@ namespace gcn
                         case MouseEvent::Clicked: mouseListener->mouseClicked(mouseEvent); break;
                         default: throw GCN_EXCEPTION("Unknown mouse event type.");
                     }
+                    DME_TRACE("[dme] iter=%d listener=%d post", dmeIter, lidx);
                 }
 
                 if (toSourceOnly)
@@ -719,6 +781,7 @@ namespace gcn
 
             Widget* swap = widget;
             widget = parent;
+            DME_TRACE("[dme] iter=%d climb swap=%p new_w=%p", dmeIter, (void*)swap, (void*)widget);
 
             // dusty-bytes: listener callbacks above may run Lua, which can
             // free `swap` (the widget that just received the event) and/or

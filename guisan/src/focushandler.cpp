@@ -6,11 +6,11 @@
  * /______/ //______/ //_/ //_____/\ /_/ //_/ //_/ //_/ //_/ /|_/ /
  * \______\/ \______\/ \_\/ \_____\/ \_\/ \_\/ \_\/ \_\/ \_\/ \_\/
  *
- * Copyright (c) 2004, 2005, 2006, 2007 Olof Naessén and Per Larsson
+ * Copyright (c) 2004, 2005, 2006, 2007 Olof Naessï¿½n and Per Larsson
  *
  *                                                         Js_./
  * Per Larsson a.k.a finalman                          _RqZ{a<^_aa
- * Olof Naessén a.k.a jansem/yakslem                _asww7!uY`>  )\a//
+ * Olof Naessï¿½n a.k.a jansem/yakslem                _asww7!uY`>  )\a//
  *                                                 _Qhm`] _f "'c  1!5m
  * Visit: http://guichan.darkbits.org             )Qk<P ` _: :+' .'  "{[
  *                                               .)j(] .d_/ '-(  P .   S
@@ -304,35 +304,28 @@ namespace gcn
             mWidgets.erase(iter);
         }
 
-        if (mDraggedWidget == widget)
-        {
-            mDraggedWidget = nullptr;
-            return;
-        }
-
-        if (mLastWidgetWithMouse == widget)
-        {
-            mLastWidgetWithMouse = nullptr;
-            return;
-        }
-
-        if (mLastWidgetWithModalFocus == widget)
-        {
-            mLastWidgetWithModalFocus = nullptr;
-            return;
-        }
-
-        if (mLastWidgetWithModalMouseInputFocus == widget)
-        {
-            mLastWidgetWithModalMouseInputFocus = nullptr;
-            return;
-        }
-
-        if (mLastWidgetPressed == widget)
-        {
-            mLastWidgetPressed = nullptr;
-            return;
-        }
+        // dusty-bytes: upstream had early `return` after each match AND only
+        // covered 5 of the 7 widget-pointer slots â€” mModalFocusedWidget and
+        // mModalMouseInputFocusedWidget were never cleared in remove() at all.
+        // A widget is routinely referenced in multiple slots simultaneously
+        // (e.g. a button being held: mDraggedWidget AND mLastWidgetPressed
+        // both point at it). Stopping after the first match leaves the other
+        // slots as dangling pointers to the just-destroyed widget. The next
+        // mouse event reads through that dangling pointer in
+        // handleMouseReleased (sourceWidget = mFocusHandler->getDraggedWidget())
+        // or in distributeMouseEvent (modal-focus check on
+        // widget->isModalFocused()), trapping with "memory access out of
+        // bounds" under wasm bounds-check. Mid-mission post-combat OOB
+        // reproduced exactly this â€” combat causes rapid widget churn in the
+        // command panel / portrait area where multiple slots commonly
+        // reference the same widget.
+        if (mDraggedWidget == widget)                      mDraggedWidget = nullptr;
+        if (mLastWidgetWithMouse == widget)                mLastWidgetWithMouse = nullptr;
+        if (mLastWidgetWithModalFocus == widget)           mLastWidgetWithModalFocus = nullptr;
+        if (mLastWidgetWithModalMouseInputFocus == widget) mLastWidgetWithModalMouseInputFocus = nullptr;
+        if (mLastWidgetPressed == widget)                  mLastWidgetPressed = nullptr;
+        if (mModalFocusedWidget == widget)                 mModalFocusedWidget = nullptr;
+        if (mModalMouseInputFocusedWidget == widget)       mModalMouseInputFocusedWidget = nullptr;
     }
 
     void FocusHandler::focusNone()

@@ -469,7 +469,15 @@ namespace gcn
 
     void Widget::getAbsolutePosition(int& x, int& y) const
     {
-        if (getParent() == nullptr)
+        // dusty-bytes: validate parent chain at each step. The parent
+        // pointer cached on a widget can dangle if the parent was destroyed
+        // without properly notifying its children — combat-driven HUD
+        // rebuild patterns hit this. Recursing into a freed parent traps
+        // "memory access out of bounds" under wasm bounds-check. If the
+        // chain is broken, return current widget's local position; better
+        // a wrong coordinate than a wasm trap.
+        Widget* p = getParent();
+        if (p == nullptr || !widgetExists(p))
         {
             x = mDimension.x;
             y = mDimension.y;
@@ -479,10 +487,10 @@ namespace gcn
         int parentX;
         int parentY;
 
-        getParent()->getAbsolutePosition(parentX, parentY);
+        p->getAbsolutePosition(parentX, parentY);
 
-        x = parentX + mDimension.x + getParent()->getChildrenArea().x;
-        y = parentY + mDimension.y + getParent()->getChildrenArea().y;
+        x = parentX + mDimension.x + p->getChildrenArea().x;
+        y = parentY + mDimension.y + p->getChildrenArea().y;
     }
 
     Font* Widget::getFont() const
