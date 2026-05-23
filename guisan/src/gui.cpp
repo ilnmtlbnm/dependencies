@@ -719,6 +719,23 @@ namespace gcn
 
             Widget* swap = widget;
             widget = parent;
+
+            // dusty-bytes: listener callbacks above may run Lua, which can
+            // free `swap` (the widget that just received the event) and/or
+            // its parent (now in `widget`) — the command panel / HUD / menu
+            // gets rebuilt after a click. swap->getParent() and the modal
+            // checks below would then dereference freed memory. Under wasm
+            // bounds-checking this traps "memory access out of bounds"; the
+            // mid-mission post-combat crash reproduces exactly this path.
+            // Validate before continuing; if invalidated, abandon the climb.
+            if (!Widget::widgetExists(swap))
+            {
+                break;
+            }
+            if (widget != nullptr && !Widget::widgetExists(widget))
+            {
+                break;
+            }
             parent = swap->getParent();
 
             // If a non modal focused widget has been reach
